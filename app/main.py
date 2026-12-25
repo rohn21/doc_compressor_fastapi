@@ -11,6 +11,7 @@ from app.api import api_v1_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
+from app.core.rate_limit import RateLimitMiddleware
 
 settings = get_settings()
 
@@ -33,14 +34,19 @@ def create_application() -> FastAPI:
         redoc_url="/redoc",
     )
 
-    # CORS configuration
+    # CORS configuration (never combine wildcard origin with credentials)
+    allow_origins = settings.CORS_ALLOWED_ORIGINS
+    allow_credentials = settings.CORS_ALLOW_CREDENTIALS and "*" not in allow_origins
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=allow_origins,
+        allow_credentials=allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Rate limiting middleware
+    app.add_middleware(RateLimitMiddleware)
 
     # Register error handlers
     register_exception_handlers(app)

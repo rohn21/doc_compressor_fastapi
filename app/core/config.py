@@ -36,14 +36,36 @@ class Settings(BaseSettings):
     DATABASE_URL: str | None = None
     ASYNC_DATABASE_URL: str | None = None
 
-    # Redis and Queue
+    # Redis and Queue / Celery
     REDIS_URL: str = "redis://localhost:6379/0"
+    CELERY_ENABLED: bool = False
+    CELERY_BROKER_URL: str | None = None
+    CELERY_RESULT_BACKEND: str | None = None
+    CELERY_TASK_ALWAYS_EAGER: bool = False
+    CELERY_MAX_RETRIES: int = 3
+    CELERY_RETRY_BACKOFF_BASE: int = 5
+    CELERY_TASK_TIME_LIMIT: int = 300
+    CELERY_TASK_SOFT_TIME_LIMIT: int = 240
 
     # Storage parameters
-    STORAGE_BACKEND: str = "local"
+    STORAGE_BACKEND: Literal["local", "s3"] = "local"
     LOCAL_STORAGE_DIR: str = "./storage"
     MAX_FILE_SIZE_MB: int = 50
     MAX_BATCH_FILES: int = 20
+    STORAGE_TTL_HOURS: int = 24
+    STORAGE_CLEANUP_INTERVAL_MINUTES: int = 60
+
+    # Security / CORS
+    CORS_ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:8000"]
+    CORS_ALLOW_CREDENTIALS: bool = False
+
+    # Rate Limiting
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_BACKEND: Literal["memory", "redis"] = "memory"
+    RATE_LIMIT_REDIS_URL: str | None = None
+    RATE_LIMIT_KEY_PREFIX: str = "ratelimit"
+    RATE_LIMIT_REQUESTS: int = 60
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -66,6 +88,24 @@ class Settings(BaseSettings):
             f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@"
             f"{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def celery_broker_uri(self) -> str:
+        """Celery broker URI, defaulting to REDIS_URL."""
+        return self.CELERY_BROKER_URL or self.REDIS_URL
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def celery_result_backend_uri(self) -> str:
+        """Celery result backend URI, defaulting to REDIS_URL."""
+        return self.CELERY_RESULT_BACKEND or self.REDIS_URL
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def rate_limit_redis_uri(self) -> str:
+        """Redis URI for distributed rate limiting, defaulting to REDIS_URL."""
+        return self.RATE_LIMIT_REDIS_URL or self.REDIS_URL
 
 
 @lru_cache

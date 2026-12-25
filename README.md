@@ -28,4 +28,13 @@ uv run ruff check .
 
 # Run formatting check
 uv run ruff format --check .
+
+# Run Celery background worker (requires Redis & PostgreSQL)
+uv run celery -A app.workers.celery_app:celery_app worker -Q compression,batch,maintenance --loglevel=info
+
+# Run Celery Beat scheduler for periodic storage cleanup
+uv run celery -A app.workers.celery_app:celery_app beat --loglevel=info
+
+# Or start the full stack with Docker Compose
+docker compose up --build
 ```
