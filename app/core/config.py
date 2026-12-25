@@ -64,7 +64,11 @@ class Settings(BaseSettings):
     API_KEYS: list[str] = []
     API_KEY_HASHES: list[str] = []
     TRUSTED_PROXY_IPS: list[str] = []
-    CORS_ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:8000"]
+    CORS_ALLOWED_ORIGINS: list[str] = [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://localhost:8000",
+    ]
     CORS_ALLOW_CREDENTIALS: bool = False
 
     # Logging & Observability

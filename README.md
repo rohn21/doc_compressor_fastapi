@@ -37,4 +37,7 @@ uv run celery -A app.workers.celery_app:celery_app beat --loglevel=info
 
 # Or start the full stack with Docker Compose
 docker compose up --build
+
+# Run the React + Vite frontend (dev server on http://localhost:5173)
+cd frontend && npm install && npm run dev
 ```
