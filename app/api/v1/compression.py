@@ -116,11 +116,55 @@ async def get_compression_job(
 
 
 @router.get(
+    "/jobs/{job_id}/original/",
+    summary="Preview Original Input File",
+)
+async def preview_original_job_file(
+    job_id: uuid.UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
+    storage: Annotated[StorageService, Depends(get_storage)] = None,  # type: ignore[assignment]
+    owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
+) -> Response:
+    """Return the original uploaded file for before/after comparison."""
+    job = await JobService.get_job(session, job_id, owner_key_hash=owner_key_hash)
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Compression job '{job_id}' not found",
+        )
+
+    if not job.original_file_reference:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Original file is not available for job '{job_id}'",
+        )
+
+    try:
+        content = await asyncio.to_thread(storage.read_file, job.original_file_reference)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The original file was not found on storage",
+        ) from None
+
+    media_type, _ = mimetypes.guess_type(job.original_filename)
+    media_type = media_type or "application/octet-stream"
+    headers = {
+        "Content-Disposition": build_content_disposition(
+            job.original_filename, disposition="inline"
+        ),
+        "Content-Length": str(len(content)),
+    }
+    return Response(content=content, media_type=media_type, headers=headers)
+
+
+@router.get(
     "/jobs/{job_id}/download/",
     summary="Download Compressed Output File",
 )
 async def download_compressed_job(
     job_id: uuid.UUID,
+    inline: bool = False,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
     storage: Annotated[StorageService, Depends(get_storage)] = None,  # type: ignore[assignment]
     owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
@@ -156,8 +200,9 @@ async def download_compressed_job(
     media_type, _ = mimetypes.guess_type(filename)
     media_type = media_type or "application/octet-stream"
 
+    disposition = "inline" if inline else "attachment"
     headers = {
-        "Content-Disposition": build_content_disposition(filename),
+        "Content-Disposition": build_content_disposition(filename, disposition=disposition),
         "Content-Length": str(len(content)),
     }
 

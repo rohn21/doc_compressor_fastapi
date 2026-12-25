@@ -87,3 +87,31 @@ async def test_compress_image_target_format_conversion(
     assert 'filename="compressed_sample.webp"' in dl_res.headers.get("content-disposition", "")
     assert dl_res.content.startswith(b"RIFF")
     assert dl_res.content[8:12] == b"WEBP"
+
+
+@pytest.mark.asyncio
+async def test_preview_original_and_inline_download(
+    api_client: AsyncClient,
+    sample_rgb_bytes: bytes,
+) -> None:
+    files = {"file": ("preview.jpg", sample_rgb_bytes, "image/jpeg")}
+    create_res = await api_client.post("/api/v1/compression/jobs/", files=files)
+    assert create_res.status_code == 201
+    job_id = create_res.json()["id"]
+
+    orig_res = await api_client.get(f"/api/v1/compression/jobs/{job_id}/original/")
+    assert orig_res.status_code == 200
+    assert orig_res.content == sample_rgb_bytes
+    assert orig_res.headers["content-disposition"].startswith("inline;")
+    assert orig_res.headers["x-frame-options"] == "SAMEORIGIN"
+    assert orig_res.headers["cache-control"] == "no-store, private"
+
+    inline_dl = await api_client.get(f"/api/v1/compression/jobs/{job_id}/download/?inline=true")
+    assert inline_dl.status_code == 200
+    assert inline_dl.headers["content-disposition"].startswith("inline;")
+    assert inline_dl.headers["x-frame-options"] == "SAMEORIGIN"
+
+    attach_dl = await api_client.get(f"/api/v1/compression/jobs/{job_id}/download/")
+    assert attach_dl.status_code == 200
+    assert attach_dl.headers["content-disposition"].startswith("attachment;")
+    assert attach_dl.headers["x-frame-options"] == "DENY"
