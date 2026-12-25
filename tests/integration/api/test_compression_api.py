@@ -64,3 +64,26 @@ async def test_get_nonexistent_job(api_client: AsyncClient) -> None:
     response = await api_client.get(f"/api/v1/compression/jobs/{random_id}/")
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_compress_image_target_format_conversion(
+    api_client: AsyncClient,
+    sample_rgb_bytes: bytes,
+) -> None:
+    files = {"file": ("sample.jpg", sample_rgb_bytes, "image/jpeg")}
+    data = {"preset": "balanced", "target_format": "webp"}
+
+    response = await api_client.post("/api/v1/compression/jobs/", files=files, data=data)
+    assert response.status_code == 201
+    job = response.json()
+
+    assert job["status"] == "COMPLETED"
+    assert job["job_metadata"]["output_format"] == "webp"
+
+    dl_res = await api_client.get(f"/api/v1/compression/jobs/{job['id']}/download/")
+    assert dl_res.status_code == 200
+    assert dl_res.headers.get("content-type") == "image/webp"
+    assert 'filename="compressed_sample.webp"' in dl_res.headers.get("content-disposition", "")
+    assert dl_res.content.startswith(b"RIFF")
+    assert dl_res.content[8:12] == b"WEBP"

@@ -1,5 +1,6 @@
 """Compression jobs API endpoints."""
 
+import asyncio
 import mimetypes
 import uuid
 from typing import Annotated
@@ -7,10 +8,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_compression_service, get_db_session, get_storage
+from app.api.deps import (
+    get_compression_service,
+    get_db_session,
+    get_storage,
+    read_upload_bounded,
+)
+from app.core.config import get_settings
+from app.database.models import JobStatus
 from app.engines.base import CompressionPreset
 from app.schemas.job import JobResponse
-from app.services.compression_service import CompressionService
+from app.services.compression_service import CompressionService, build_output_filename
 from app.services.job_service import JobService
 from app.services.storage_service import StorageService
 
@@ -25,28 +33,49 @@ router = APIRouter()
 )
 async def create_compression_job(
     file: UploadFile,
+    response: Response,
     preset: Annotated[str, Form()] = CompressionPreset.BALANCED.value,
     target_size: Annotated[str | None, Form()] = None,
-    quality: Annotated[int | None, Form()] = None,
-    max_dimension: Annotated[int | None, Form()] = None,
+    quality: Annotated[int | None, Form(ge=1, le=100)] = None,
+    max_dimension: Annotated[int | None, Form(ge=1)] = None,
     target_format: Annotated[str | None, Form()] = None,
+    async_mode: Annotated[bool | None, Form()] = None,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
     compression_service: Annotated[CompressionService, Depends(get_compression_service)] = None,  # type: ignore[assignment]
 ) -> JobResponse:
-    """Upload an image or PDF file to compress with preset or target size configurations."""
-    content = await file.read()
+    """Upload an image or PDF file to compress synchronously or via Celery workers."""
+    active_settings = get_settings()
+    max_bytes = active_settings.MAX_FILE_SIZE_MB * 1024 * 1024
+    content = await read_upload_bounded(file, max_bytes, active_settings.MAX_FILE_SIZE_MB)
     filename = file.filename or "upload.bin"
 
-    job = await compression_service.process_single_file(
-        session=session,
-        content=content,
-        filename=filename,
-        preset=preset,
-        target_size=target_size,
-        quality=quality,
-        max_dimension=max_dimension,
-        target_format=target_format,
-    )
+    use_async = async_mode if async_mode is not None else active_settings.CELERY_ENABLED
+    if use_async:
+        job = await compression_service.enqueue_single_file(
+            session=session,
+            content=content,
+            filename=filename,
+            preset=preset,
+            target_size=target_size,
+            quality=quality,
+            max_dimension=max_dimension,
+            target_format=target_format,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED
+    else:
+        job = await compression_service.process_single_file(
+            session=session,
+            content=content,
+            filename=filename,
+            preset=preset,
+            target_size=target_size,
+            quality=quality,
+            max_dimension=max_dimension,
+            target_format=target_format,
+        )
+        # Commit before sending the 201 response so immediate follow-up GETs never 404
+        # (FastAPI executes yield-dependency teardown after returning the response).
+        await session.commit()
 
     return JobResponse.model_validate(job)
 
@@ -87,7 +116,7 @@ async def download_compressed_job(
             detail=f"Compression job '{job_id}' not found",
         )
 
-    if not job.output_file_reference:
+    if job.status != JobStatus.COMPLETED or not job.output_file_reference:
         detail_msg = (
             f"Job '{job_id}' has not produced an output file yet (Status: {job.status.value})"
         )
@@ -97,18 +126,19 @@ async def download_compressed_job(
         )
 
     try:
-        content = storage.read_file(job.output_file_reference)
+        content = await asyncio.to_thread(storage.read_file, job.output_file_reference)
     except FileNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The output file was not found on storage",
         ) from None
 
-    # Guess MIME type
-    media_type, _ = mimetypes.guess_type(job.original_filename)
+    # Derive output filename and MIME type from actual output format
+    output_format = job.job_metadata.get("output_format") if job.job_metadata else None
+    filename = build_output_filename(job.original_filename, output_format)
+    media_type, _ = mimetypes.guess_type(filename)
     media_type = media_type or "application/octet-stream"
 
-    filename = f"compressed_{job.original_filename}"
     headers = {
         "Content-Disposition": f'attachment; filename="{filename}"',
         "Content-Length": str(len(content)),

@@ -1,6 +1,7 @@
 """Local and adapter-ready storage service for original and compressed files."""
 
 import io
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -34,7 +35,9 @@ class StorageService:
         Returns (internal_file_reference, storage_path).
         """
         target_dir = self.compressed_dir if is_output else self.raw_dir
-        ext = Path(filename).suffix.lower()
+        safe_name = Path(filename.replace("\\", "/")).name
+        raw_ext = Path(safe_name).suffix.lower()
+        ext = raw_ext if raw_ext.startswith(".") and raw_ext[1:].isalnum() else ""
         unique_name = f"{uuid.uuid4().hex}{ext}"
         dest_path = target_dir / unique_name
 
@@ -44,11 +47,12 @@ class StorageService:
         return rel_ref, str(dest_path)
 
     def get_absolute_path(self, reference: str) -> Path:
-        """Resolve a storage reference to an absolute filesystem path."""
+        """Resolve a storage reference and ensure it stays within base_dir."""
         p = Path(reference)
-        if p.is_absolute():
-            return p
-        return (self.base_dir / reference).resolve()
+        resolved = p.resolve() if p.is_absolute() else (self.base_dir / p).resolve()
+        if not resolved.is_relative_to(self.base_dir):
+            raise ValueError(f"Storage reference escapes base directory: {reference}")
+        return resolved
 
     def read_file(self, reference: str) -> bytes:
         """Read binary contents from a storage reference."""
@@ -68,6 +72,30 @@ class StorageService:
             pass
         return False
 
+    def cleanup_expired_files(self, ttl_seconds: int, now: float | None = None) -> int:
+        """Delete files older than ttl_seconds from raw and compressed storage directories.
+
+        Returns the number of deleted files.
+        """
+        if ttl_seconds <= 0:
+            return 0
+
+        cutoff = (time.time() if now is None else now) - ttl_seconds
+        deleted = 0
+        for directory in (self.raw_dir, self.compressed_dir):
+            if not directory.is_dir():
+                continue
+            for entry in directory.iterdir():
+                if not entry.is_file():
+                    continue
+                try:
+                    if entry.stat().st_mtime < cutoff:
+                        entry.unlink()
+                        deleted += 1
+                except FileNotFoundError:
+                    continue
+        return deleted
+
     @staticmethod
     def create_zip_archive(files: list[tuple[str, bytes]]) -> bytes:
         """Create a zip archive in memory from a list of (archive_filename, file_bytes).
@@ -79,11 +107,12 @@ class StorageService:
 
         with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zip_file:
             for original_name, data in files:
-                # Handle filename collisions in the ZIP
-                name = original_name
+                # Strip directory components to prevent zip-slip and handle collisions
+                safe_base = Path(original_name.replace("\\", "/")).name or "file.bin"
+                name = safe_base
                 counter = 1
-                base_stem = Path(original_name).stem
-                suffix = Path(original_name).suffix
+                base_stem = Path(safe_base).stem
+                suffix = Path(safe_base).suffix
 
                 while name in used_names:
                     name = f"{base_stem}_{counter}{suffix}"

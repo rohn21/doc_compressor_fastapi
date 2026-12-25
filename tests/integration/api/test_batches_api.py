@@ -56,3 +56,29 @@ async def test_batch_compression_and_zip_download(
         assert len(names) == 2
         assert any("photo" in n for n in names)
         assert any("document" in n for n in names)
+
+
+@pytest.mark.asyncio
+async def test_batch_with_max_dimension_and_target_format(
+    api_client: AsyncClient,
+    sample_rgb_bytes: bytes,
+) -> None:
+    files = [
+        ("files", ("first.jpg", sample_rgb_bytes, "image/jpeg")),
+        ("files", ("second.jpg", sample_rgb_bytes, "image/jpeg")),
+    ]
+    data = {"preset": "balanced", "max_dimension": "200", "target_format": "webp"}
+
+    response = await api_client.post("/api/v1/batches/", files=files, data=data)
+    assert response.status_code == 201
+    batch = response.json()
+
+    assert batch["status"] == "COMPLETED"
+    assert batch["shared_settings"]["max_dimension"] == 200
+    assert batch["shared_settings"]["target_format"] == "webp"
+
+    dl_res = await api_client.get(f"/api/v1/batches/{batch['id']}/download/")
+    assert dl_res.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(dl_res.content), "r") as z:
+        names = z.namelist()
+        assert sorted(names) == ["compressed_first.webp", "compressed_second.webp"]

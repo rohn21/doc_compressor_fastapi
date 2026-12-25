@@ -7,18 +7,29 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFil
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_compression_service, get_db_session, get_storage
+from app.api.deps import (
+    get_compression_service,
+    get_db_session,
+    get_storage,
+    read_upload_bounded,
+)
 from app.core.config import get_settings
+from app.core.exceptions import FileTooLargeError, TaskDispatchError
 from app.database.models import CompressionJob, JobStatus
 from app.engines.base import CompressionPreset
+from app.engines.exceptions import (
+    CorruptImageError,
+    CorruptPDFError,
+    UnsupportedFormatError,
+)
 from app.schemas.batch import BatchCreate, BatchResponse
 from app.schemas.job import JobResponse
 from app.services.batch_service import BatchService
-from app.services.compression_service import CompressionService
+from app.services.compression_service import CompressionService, build_output_filename
+from app.services.job_service import JobService
 from app.services.storage_service import StorageService
 
 router = APIRouter()
-settings = get_settings()
 
 
 @router.post(
@@ -29,9 +40,13 @@ settings = get_settings()
 )
 async def create_batch_compression(
     files: list[UploadFile],
+    response: Response,
     preset: Annotated[str, Form()] = CompressionPreset.BALANCED.value,
     target_size: Annotated[str | None, Form()] = None,
-    quality: Annotated[int | None, Form()] = None,
+    quality: Annotated[int | None, Form(ge=1, le=100)] = None,
+    max_dimension: Annotated[int | None, Form(ge=1)] = None,
+    target_format: Annotated[str | None, Form()] = None,
+    async_mode: Annotated[bool | None, Form()] = None,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
     compression_service: Annotated[CompressionService, Depends(get_compression_service)] = None,  # type: ignore[assignment]
 ) -> BatchResponse:
@@ -42,19 +57,31 @@ async def create_batch_compression(
             detail="No files provided for batch upload",
         )
 
-    if len(files) > settings.MAX_BATCH_FILES:
+    active_settings = get_settings()
+    if len(files) > active_settings.MAX_BATCH_FILES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"Batch file count ({len(files)}) exceeds maximum limit of "
-                f"{settings.MAX_BATCH_FILES}"
+                f"{active_settings.MAX_BATCH_FILES}"
             ),
         )
+
+    # Validate shared batch options upfront before creating records or saving files
+    parsed_preset, parsed_target_size, _ = CompressionService.validate_shared_options(
+        preset=preset,
+        target_size=target_size,
+        quality=quality,
+        max_dimension=max_dimension,
+        target_format=target_format,
+    )
 
     shared_settings = {
         "preset": preset,
         "target_size": target_size,
         "quality": quality,
+        "max_dimension": max_dimension,
+        "target_format": target_format,
     }
 
     batch = await BatchService.create_batch(
@@ -62,19 +89,97 @@ async def create_batch_compression(
         BatchCreate(total_files=len(files), shared_settings=shared_settings),
     )
 
-    # Process files
-    for file in files:
-        content = await file.read()
-        filename = file.filename or "upload.bin"
-        await compression_service.process_single_file(
-            session=session,
-            content=content,
-            filename=filename,
-            preset=preset,
-            target_size=target_size,
-            quality=quality,
-            batch_id=batch.id,
-        )
+    max_bytes = active_settings.MAX_FILE_SIZE_MB * 1024 * 1024
+    use_async = async_mode if async_mode is not None else active_settings.CELERY_ENABLED
+    saved_refs: list[str] = []
+    job_ids: list[uuid.UUID] = []
+
+    try:
+        for file in files:
+            filename = file.filename or "upload.bin"
+            try:
+                content = await read_upload_bounded(
+                    file, max_bytes, active_settings.MAX_FILE_SIZE_MB
+                )
+                if use_async:
+                    job, _ = await compression_service.create_pending_job(
+                        session=session,
+                        content=content,
+                        filename=filename,
+                        preset=preset,
+                        target_size=target_size,
+                        quality=quality,
+                        max_dimension=max_dimension,
+                        target_format=target_format,
+                        batch_id=batch.id,
+                    )
+                    if job.original_file_reference:
+                        saved_refs.append(job.original_file_reference)
+                    job_ids.append(job.id)
+                else:
+                    job = await compression_service.process_single_file(
+                        session=session,
+                        content=content,
+                        filename=filename,
+                        preset=preset,
+                        target_size=target_size,
+                        quality=quality,
+                        max_dimension=max_dimension,
+                        target_format=target_format,
+                        batch_id=batch.id,
+                    )
+                    if job.original_file_reference:
+                        saved_refs.append(job.original_file_reference)
+                    if job.output_file_reference:
+                        saved_refs.append(job.output_file_reference)
+            except (
+                FileTooLargeError,
+                CorruptImageError,
+                CorruptPDFError,
+                UnsupportedFormatError,
+            ) as exc:
+                await compression_service.create_failed_job(
+                    session=session,
+                    filename=filename,
+                    file_size=file.size or 0,
+                    error_message=str(exc),
+                    preset=parsed_preset,
+                    target_size=parsed_target_size,
+                    batch_id=batch.id,
+                )
+
+        await BatchService.recalculate_batch(session, batch.id)
+
+        if use_async and job_ids:
+            from app.workers.tasks import dispatch_batch_jobs
+
+            await session.commit()
+            try:
+                dispatch_batch_jobs(batch.id, job_ids)
+            except Exception as exc:
+                for jid in job_ids:
+                    await JobService.mark_failed(
+                        session,
+                        jid,
+                        error_message=f"Failed to enqueue batch compression job: {exc}",
+                    )
+                await BatchService.recalculate_batch(session, batch.id)
+                await session.commit()
+                raise TaskDispatchError(
+                    "Background worker queue is unavailable; batch could not be enqueued.",
+                    details={"batch_id": str(batch.id)},
+                ) from exc
+            response.status_code = status.HTTP_202_ACCEPTED
+        else:
+            # Commit before sending the 201 response so immediate follow-up GETs never 404
+            # (FastAPI executes yield-dependency teardown after returning the response).
+            await session.commit()
+    except TaskDispatchError:
+        raise
+    except Exception:
+        for ref in saved_refs:
+            compression_service.storage.delete_file(ref)
+        raise
 
     updated_batch = await BatchService.get_batch(session, batch.id, load_jobs=True)
     assert updated_batch is not None
@@ -163,9 +268,17 @@ async def download_batch_archive(
         assert job.output_file_reference is not None
         try:
             content = storage.read_file(job.output_file_reference)
-            files_to_zip.append((f"compressed_{job.original_filename}", content))
+            output_format = job.job_metadata.get("output_format") if job.job_metadata else None
+            archive_name = build_output_filename(job.original_filename, output_format)
+            files_to_zip.append((archive_name, content))
         except FileNotFoundError:
             continue
+
+    if not files_to_zip:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Compressed output files for batch '{batch_id}' were not found on storage",
+        )
 
     zip_bytes = StorageService.create_zip_archive(files_to_zip)
     zip_filename = f"batch_{str(batch_id)[:8]}.zip"
