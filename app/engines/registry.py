@@ -16,8 +16,11 @@ class EngineRegistry:
 
     def _register_default_engines(self) -> None:
         """Register default engines."""
-        self.register(ImageCompressionEngine())
-        self.register(PDFCompressionEngine())
+        from app.core.config import get_settings
+
+        settings = get_settings()
+        self.register(ImageCompressionEngine(max_pixels=settings.MAX_IMAGE_PIXELS))
+        self.register(PDFCompressionEngine(max_pages=settings.MAX_PDF_PAGES))
 
     def register(self, engine: BaseCompressionEngine) -> None:
         """Register a compression engine."""

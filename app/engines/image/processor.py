@@ -31,8 +31,8 @@ from app.engines.image.strategies import (
     handle_transparency,
 )
 
-# Protect against decompression bomb attacks (DoS) - max 100 megapixels
-MAX_SAFE_PIXELS = 100_000_000
+# Protect against decompression bomb attacks (DoS) - default 50 megapixels
+MAX_SAFE_PIXELS = 50_000_000
 Image.MAX_IMAGE_PIXELS = MAX_SAFE_PIXELS
 
 
@@ -44,6 +44,9 @@ class ImageCompressionEngine(BaseCompressionEngine):
         ImageFormat.PNG,
         ImageFormat.WEBP,
     }
+
+    def __init__(self, max_pixels: int | None = None) -> None:
+        self.max_pixels = max_pixels if max_pixels is not None else MAX_SAFE_PIXELS
 
     def can_handle(self, format_or_data: str | bytes) -> bool:
         """Check if format or raw data can be processed by this engine."""
@@ -97,14 +100,14 @@ class ImageCompressionEngine(BaseCompressionEngine):
             pil_img.draft(pil_img.mode, pil_img.size)
         except Image.DecompressionBombError as exc:
             raise DecompressionBombError(
-                f"Image exceeds safe pixel limit ({MAX_SAFE_PIXELS}): {exc}"
+                f"Image exceeds safe pixel limit ({self.max_pixels}): {exc}"
             ) from exc
         except Exception as exc:
             raise CorruptImageError(f"Could not open or decode image: {exc}") from exc
 
         try:
             # Check total pixels before decoding full pixel buffer
-            if pil_img.width * pil_img.height > MAX_SAFE_PIXELS:
+            if pil_img.width * pil_img.height > self.max_pixels:
                 raise DecompressionBombError(
                     f"Image resolution {pil_img.width}x{pil_img.height} exceeds safe limit"
                 )
@@ -113,7 +116,7 @@ class ImageCompressionEngine(BaseCompressionEngine):
                 pil_img.load()
             except Image.DecompressionBombError as exc:
                 raise DecompressionBombError(
-                    f"Image exceeds safe pixel limit ({MAX_SAFE_PIXELS}): {exc}"
+                    f"Image exceeds safe pixel limit ({self.max_pixels}): {exc}"
                 ) from exc
             except Exception as exc:
                 raise CorruptImageError(f"Could not decode image pixel data: {exc}") from exc

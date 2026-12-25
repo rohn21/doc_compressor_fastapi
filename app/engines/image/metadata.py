@@ -13,8 +13,12 @@ def auto_orient_image(img: Image.Image) -> tuple[Image.Image, bool]:
     Returns the re-oriented Image and a boolean indicating whether orientation was changed.
     """
     try:
+        exif = img.getexif()
+        orientation = exif.get(EXIF_ORIENTATION_TAG, 1) if exif else 1
+        if orientation == 1:
+            return img, False
         transposed = ImageOps.exif_transpose(img)
-        if transposed is not None and transposed is not img:
+        if transposed is not None:
             return transposed, True
     except Exception:
         # If EXIF is malformed, proceed with original orientation safely

@@ -13,15 +13,22 @@ from app.engines.base import (
 )
 from app.engines.exceptions import (
     CorruptPDFError,
+    DecompressionBombError,
     EncryptedPDFError,
     UnsupportedFormatError,
 )
 from app.engines.pdf.optimizer import PDFOptimizer
 from app.engines.pdf.validator import validate_pdf_output
 
+# Guard against CPU/memory exhaustion on pathologically large PDFs
+MAX_SAFE_PDF_PAGES = 500
+
 
 class PDFCompressionEngine(BaseCompressionEngine):
     """Production-grade PDF compression engine independent of FastAPI/Celery."""
+
+    def __init__(self, max_pages: int | None = None) -> None:
+        self.max_pages = max_pages if max_pages is not None else MAX_SAFE_PDF_PAGES
 
     def can_handle(self, format_or_data: str | bytes) -> bool:
         """Check if format or raw data is a PDF."""
@@ -106,6 +113,12 @@ class PDFCompressionEngine(BaseCompressionEngine):
             original_page_count = len(doc)
             if original_page_count == 0:
                 raise CorruptPDFError("PDF document has 0 pages")
+            if original_page_count > self.max_pages:
+                raise DecompressionBombError(
+                    f"PDF page count ({original_page_count}) exceeds safe limit "
+                    f"of {self.max_pages} pages",
+                    details={"page_count": original_page_count, "max_pages": self.max_pages},
+                )
 
             orig_rect = doc[0].rect
             orig_width = round(orig_rect.width)
