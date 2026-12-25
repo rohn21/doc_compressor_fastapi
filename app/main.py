@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.rate_limit import RateLimitMiddleware
+from app.core.security_headers import SecurityHeadersMiddleware
 
 settings = get_settings()
 
@@ -25,13 +26,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
 def create_application() -> FastAPI:
     """Instantiate and configure the FastAPI application."""
+    is_prod = settings.ENVIRONMENT == "production"
     app = FastAPI(
         title=settings.APP_NAME,
         version=settings.APP_VERSION,
         description="Production-grade Image and PDF compression REST API with batch processing.",
         lifespan=lifespan,
-        docs_url="/docs",
-        redoc_url="/redoc",
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
 
     # CORS configuration (never combine wildcard origin with credentials)
@@ -45,8 +48,9 @@ def create_application() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # Rate limiting middleware
+    # Rate limiting and baseline security headers middleware
     app.add_middleware(RateLimitMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
 
     # Register error handlers
     register_exception_handlers(app)
@@ -54,10 +58,12 @@ def create_application() -> FastAPI:
     # Mount API v1 router
     app.include_router(api_v1_router, prefix=settings.API_V1_PREFIX)
 
-    @app.get("/", include_in_schema=False)
-    async def root_redirect() -> RedirectResponse:
-        """Redirect root requests directly to interactive API documentation."""
-        return RedirectResponse(url="/docs")
+    if not is_prod:
+
+        @app.get("/", include_in_schema=False)
+        async def root_redirect() -> RedirectResponse:
+            """Redirect root requests directly to interactive API documentation."""
+            return RedirectResponse(url="/docs")
 
     return app
 

@@ -4,7 +4,7 @@ import logging
 import math
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from typing import Any
 
 from fastapi import Request, status
@@ -73,7 +73,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app: ASGIApp, redis_client: Any | None = None) -> None:
         super().__init__(app)
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
         self._redis_client: Any | None = redis_client
         self._redis_url: str | None = None
 
@@ -107,20 +107,52 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         return path == health_prefix or path.startswith(f"{health_prefix}/")
 
     @staticmethod
-    def _client_key(request: Request) -> str:
-        forwarded_for = request.headers.get("x-forwarded-for")
-        if forwarded_for:
-            return forwarded_for.split(",", 1)[0].strip()
-        if request.client and request.client.host:
-            return request.client.host
-        return "unknown"
+    def _client_key(request: Request, trusted_proxy_ips: list[str]) -> str:
+        peer_ip = request.client.host if request.client and request.client.host else "unknown"
+        if trusted_proxy_ips and (peer_ip in trusted_proxy_ips or "*" in trusted_proxy_ips):
+            forwarded_for = request.headers.get("x-forwarded-for")
+            if forwarded_for:
+                hops = [hop.strip() for hop in forwarded_for.split(",") if hop.strip()]
+                # Walk right-to-left and pick the first IP not in trusted proxies
+                for hop in reversed(hops):
+                    if hop not in trusted_proxy_ips:
+                        return hop
+                if hops:
+                    return hops[0]
+        return peer_ip
 
-    def _check_memory(self, key: str, limit: int, window: int) -> tuple[bool, int]:
+    def _evict_stale_buckets(self, cutoff: float, max_keys: int) -> None:
+        stale_keys = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
+        for k in stale_keys:
+            self._hits.pop(k, None)
+        while len(self._hits) > max_keys:
+            self._hits.popitem(last=False)
+
+    def _check_memory(
+        self,
+        key: str,
+        limit: int,
+        window: int,
+        max_keys: int = 10_000,
+    ) -> tuple[bool, int]:
         now = time.monotonic()
         cutoff = now - window
-        bucket = self._hits[key]
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
+
+        bucket = self._hits.get(key)
+        if bucket is not None:
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if not bucket:
+                self._hits.pop(key, None)
+                bucket = None
+            else:
+                self._hits.move_to_end(key)
+
+        if bucket is None:
+            if len(self._hits) >= max_keys:
+                self._evict_stale_buckets(cutoff, max(0, max_keys - 1))
+            bucket = deque()
+            self._hits[key] = bucket
 
         if len(bucket) >= limit:
             retry_after = max(1, math.ceil(window - (now - bucket[0])))
@@ -166,7 +198,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         window = max(1, settings.RATE_LIMIT_WINDOW_SECONDS)
         limit = max(1, settings.RATE_LIMIT_REQUESTS)
-        client_key = self._client_key(request)
+        max_keys = max(1, settings.RATE_LIMIT_MAX_KEYS)
+        client_key = self._client_key(request, settings.TRUSTED_PROXY_IPS)
 
         if settings.RATE_LIMIT_BACKEND == "redis":
             try:
@@ -182,9 +215,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     "Redis rate limiter unavailable (%s); falling back to in-memory limiter",
                     exc,
                 )
-                allowed, retry_after = self._check_memory(client_key, limit, window)
+                allowed, retry_after = self._check_memory(client_key, limit, window, max_keys)
         else:
-            allowed, retry_after = self._check_memory(client_key, limit, window)
+            allowed, retry_after = self._check_memory(client_key, limit, window, max_keys)
 
         if not allowed:
             response = create_error_response(

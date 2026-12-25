@@ -1,6 +1,7 @@
 """Coordination service combining storage, database jobs, and compression engines."""
 
 import asyncio
+import logging
 import uuid
 from pathlib import Path
 
@@ -25,6 +26,8 @@ from app.schemas.job import JobCreate
 from app.services.batch_service import BatchService
 from app.services.job_service import JobService
 from app.services.storage_service import StorageService, get_storage_service
+
+logger = logging.getLogger(__name__)
 
 FORMAT_TO_EXTENSION: dict[str, str] = {
     "jpeg": ".jpg",
@@ -109,6 +112,7 @@ class CompressionService:
         preset: str | CompressionPreset | None = None,
         target_size: int | None = None,
         batch_id: uuid.UUID | None = None,
+        owner_key_hash: str | None = None,
     ) -> CompressionJob:
         """Persist a FAILED CompressionJob without writing invalid bytes to storage."""
         safe_filename = sanitize_filename(filename)
@@ -118,6 +122,7 @@ class CompressionService:
             session,
             JobCreate(
                 batch_id=batch_id,
+                owner_key_hash=owner_key_hash,
                 original_file_reference="",
                 original_filename=safe_filename,
                 original_size=max(0, file_size),
@@ -141,6 +146,7 @@ class CompressionService:
         max_dimension: int | None = None,
         target_format: str | None = None,
         batch_id: uuid.UUID | None = None,
+        owner_key_hash: str | None = None,
     ) -> tuple[CompressionJob, CompressionOptions]:
         """Validate input, store raw file, and persist a PENDING CompressionJob."""
         safe_filename = sanitize_filename(filename)
@@ -211,6 +217,7 @@ class CompressionService:
         try:
             job_create = JobCreate(
                 batch_id=batch_id,
+                owner_key_hash=owner_key_hash,
                 original_file_reference=raw_ref,
                 original_filename=safe_filename,
                 original_size=len(content),
@@ -245,6 +252,7 @@ class CompressionService:
         max_dimension: int | None = None,
         target_format: str | None = None,
         batch_id: uuid.UUID | None = None,
+        owner_key_hash: str | None = None,
     ) -> CompressionJob:
         """Persist a PENDING job, commit it, and dispatch it to Celery workers."""
         from app.workers.tasks import dispatch_single_job
@@ -259,15 +267,17 @@ class CompressionService:
             max_dimension=max_dimension,
             target_format=target_format,
             batch_id=batch_id,
+            owner_key_hash=owner_key_hash,
         )
         await session.commit()
         try:
             dispatch_single_job(job.id)
         except Exception as exc:
+            logger.exception("Failed to enqueue compression job %s", job.id)
             await JobService.mark_failed(
                 session,
                 job.id,
-                error_message=f"Failed to enqueue compression job: {exc}",
+                error_message="Failed to enqueue compression job.",
             )
             if batch_id is not None:
                 await BatchService.recalculate_batch(session, batch_id)
@@ -289,6 +299,7 @@ class CompressionService:
         max_dimension: int | None = None,
         target_format: str | None = None,
         batch_id: uuid.UUID | None = None,
+        owner_key_hash: str | None = None,
     ) -> CompressionJob:
         """Execute full end-to-end compression pipeline synchronously for a single file."""
         job, opts = await self.create_pending_job(
@@ -301,6 +312,7 @@ class CompressionService:
             max_dimension=max_dimension,
             target_format=target_format,
             batch_id=batch_id,
+            owner_key_hash=owner_key_hash,
         )
         engine = self.registry.get_engine_for_data(content)
 
@@ -341,12 +353,20 @@ class CompressionService:
             UnsupportedFormatError,
             TargetSizeUnachievableError,
             CompressionError,
-            Exception,
         ) as exc:
             if output_ref is not None:
                 self.storage.delete_file(output_ref)
-            error_msg = str(exc)
-            job = await JobService.mark_failed(session, job.id, error_message=error_msg)
+            job = await JobService.mark_failed(session, job.id, error_message=str(exc))
+            assert job is not None
+        except Exception:
+            if output_ref is not None:
+                self.storage.delete_file(output_ref)
+            logger.exception("Unexpected error compressing job %s", job.id)
+            job = await JobService.mark_failed(
+                session,
+                job.id,
+                error_message="Internal compression error.",
+            )
             assert job is not None
 
         # 6. Recalculate parent batch if associated

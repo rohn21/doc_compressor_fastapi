@@ -4,6 +4,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +16,8 @@ from app.api.deps import (
 )
 from app.core.config import get_settings
 from app.core.exceptions import FileTooLargeError, TaskDispatchError
+from app.core.http import build_content_disposition
+from app.core.security import require_api_key
 from app.database.models import CompressionJob, JobStatus
 from app.engines.base import CompressionPreset
 from app.engines.exceptions import (
@@ -49,6 +52,7 @@ async def create_batch_compression(
     async_mode: Annotated[bool | None, Form()] = None,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
     compression_service: Annotated[CompressionService, Depends(get_compression_service)] = None,  # type: ignore[assignment]
+    owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
 ) -> BatchResponse:
     """Upload multiple files for batch compression with shared settings."""
     if not files:
@@ -58,6 +62,12 @@ async def create_batch_compression(
         )
 
     active_settings = get_settings()
+    if active_settings.ENVIRONMENT == "production" and async_mode is False:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Synchronous batch compression is disabled in production; use async_mode=true.",
+        )
+
     if len(files) > active_settings.MAX_BATCH_FILES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -86,11 +96,19 @@ async def create_batch_compression(
 
     batch = await BatchService.create_batch(
         session,
-        BatchCreate(total_files=len(files), shared_settings=shared_settings),
+        BatchCreate(
+            total_files=len(files),
+            shared_settings=shared_settings,
+            owner_key_hash=owner_key_hash,
+        ),
     )
 
     max_bytes = active_settings.MAX_FILE_SIZE_MB * 1024 * 1024
-    use_async = async_mode if async_mode is not None else active_settings.CELERY_ENABLED
+    use_async = (
+        True
+        if active_settings.ENVIRONMENT == "production" and async_mode is None
+        else (async_mode if async_mode is not None else active_settings.CELERY_ENABLED)
+    )
     saved_refs: list[str] = []
     job_ids: list[uuid.UUID] = []
 
@@ -112,6 +130,7 @@ async def create_batch_compression(
                         max_dimension=max_dimension,
                         target_format=target_format,
                         batch_id=batch.id,
+                        owner_key_hash=owner_key_hash,
                     )
                     if job.original_file_reference:
                         saved_refs.append(job.original_file_reference)
@@ -127,6 +146,7 @@ async def create_batch_compression(
                         max_dimension=max_dimension,
                         target_format=target_format,
                         batch_id=batch.id,
+                        owner_key_hash=owner_key_hash,
                     )
                     if job.original_file_reference:
                         saved_refs.append(job.original_file_reference)
@@ -146,6 +166,7 @@ async def create_batch_compression(
                     preset=parsed_preset,
                     target_size=parsed_target_size,
                     batch_id=batch.id,
+                    owner_key_hash=owner_key_hash,
                 )
 
         await BatchService.recalculate_batch(session, batch.id)
@@ -194,9 +215,15 @@ async def create_batch_compression(
 async def get_batch_status(
     batch_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
+    owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
 ) -> BatchResponse:
     """Retrieve aggregate statistics, progress, and status for a batch."""
-    batch = await BatchService.get_batch(session, batch_id, load_jobs=True)
+    batch = await BatchService.get_batch(
+        session,
+        batch_id,
+        load_jobs=True,
+        owner_key_hash=owner_key_hash,
+    )
     if not batch:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -213,9 +240,10 @@ async def get_batch_status(
 async def list_batch_files(
     batch_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
+    owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
 ) -> list[JobResponse]:
     """List all individual jobs and files belonging to a specific batch."""
-    batch = await BatchService.get_batch(session, batch_id)
+    batch = await BatchService.get_batch(session, batch_id, owner_key_hash=owner_key_hash)
     if not batch:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -240,9 +268,15 @@ async def download_batch_archive(
     batch_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
     storage: Annotated[StorageService, Depends(get_storage)] = None,  # type: ignore[assignment]
-) -> Response:
-    """Download all successfully compressed files from a batch as a single ZIP archive."""
-    batch = await BatchService.get_batch(session, batch_id, load_jobs=True)
+    owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
+) -> StreamingResponse:
+    """Stream all successfully compressed files from a batch as a single ZIP archive."""
+    batch = await BatchService.get_batch(
+        session,
+        batch_id,
+        load_jobs=True,
+        owner_key_hash=owner_key_hash,
+    )
     if not batch:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -280,16 +314,19 @@ async def download_batch_archive(
             detail=f"Compressed output files for batch '{batch_id}' were not found on storage",
         )
 
-    zip_bytes = StorageService.create_zip_archive(files_to_zip)
+    zip_file = StorageService.create_zip_file(files_to_zip)
+    zip_file.seek(0, 2)
+    zip_size = zip_file.tell()
+    zip_file.seek(0)
     zip_filename = f"batch_{str(batch_id)[:8]}.zip"
 
     headers = {
-        "Content-Disposition": f'attachment; filename="{zip_filename}"',
-        "Content-Length": str(len(zip_bytes)),
+        "Content-Disposition": build_content_disposition(zip_filename),
+        "Content-Length": str(zip_size),
     }
 
-    return Response(
-        content=zip_bytes,
+    return StreamingResponse(
+        StorageService.iter_spooled_file(zip_file),
         media_type="application/zip",
         headers=headers,
     )

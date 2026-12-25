@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "document_compressor"
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
+    DATABASE_ECHO: bool = False
 
     # Explicit URI overrides
     DATABASE_URL: str | None = None
@@ -38,6 +39,7 @@ class Settings(BaseSettings):
 
     # Redis and Queue / Celery
     REDIS_URL: str = "redis://localhost:6379/0"
+    REDIS_PASSWORD: str | None = None
     CELERY_ENABLED: bool = False
     CELERY_BROKER_URL: str | None = None
     CELERY_RESULT_BACKEND: str | None = None
@@ -52,10 +54,16 @@ class Settings(BaseSettings):
     LOCAL_STORAGE_DIR: str = "./storage"
     MAX_FILE_SIZE_MB: int = 50
     MAX_BATCH_FILES: int = 20
+    MAX_IMAGE_PIXELS: int = 50_000_000
+    MAX_PDF_PAGES: int = 500
     STORAGE_TTL_HOURS: int = 24
     STORAGE_CLEANUP_INTERVAL_MINUTES: int = 60
 
-    # Security / CORS
+    # Security / Auth / CORS
+    AUTH_ENABLED: bool = False
+    API_KEYS: list[str] = []
+    API_KEY_HASHES: list[str] = []
+    TRUSTED_PROXY_IPS: list[str] = []
     CORS_ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:8000"]
     CORS_ALLOW_CREDENTIALS: bool = False
 
@@ -66,6 +74,7 @@ class Settings(BaseSettings):
     RATE_LIMIT_KEY_PREFIX: str = "ratelimit"
     RATE_LIMIT_REQUESTS: int = 60
     RATE_LIMIT_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_MAX_KEYS: int = 10_000
 
     @computed_field  # type: ignore[prop-decorator]
     @property

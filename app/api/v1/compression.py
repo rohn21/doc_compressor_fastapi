@@ -15,6 +15,8 @@ from app.api.deps import (
     read_upload_bounded,
 )
 from app.core.config import get_settings
+from app.core.http import build_content_disposition
+from app.core.security import require_api_key
 from app.database.models import JobStatus
 from app.engines.base import CompressionPreset
 from app.schemas.job import JobResponse
@@ -42,14 +44,25 @@ async def create_compression_job(
     async_mode: Annotated[bool | None, Form()] = None,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
     compression_service: Annotated[CompressionService, Depends(get_compression_service)] = None,  # type: ignore[assignment]
+    owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
 ) -> JobResponse:
     """Upload an image or PDF file to compress synchronously or via Celery workers."""
     active_settings = get_settings()
+    if active_settings.ENVIRONMENT == "production" and async_mode is False:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Synchronous compression is disabled in production; use async_mode=true.",
+        )
+
     max_bytes = active_settings.MAX_FILE_SIZE_MB * 1024 * 1024
     content = await read_upload_bounded(file, max_bytes, active_settings.MAX_FILE_SIZE_MB)
     filename = file.filename or "upload.bin"
 
-    use_async = async_mode if async_mode is not None else active_settings.CELERY_ENABLED
+    use_async = (
+        True
+        if active_settings.ENVIRONMENT == "production" and async_mode is None
+        else (async_mode if async_mode is not None else active_settings.CELERY_ENABLED)
+    )
     if use_async:
         job = await compression_service.enqueue_single_file(
             session=session,
@@ -60,6 +73,7 @@ async def create_compression_job(
             quality=quality,
             max_dimension=max_dimension,
             target_format=target_format,
+            owner_key_hash=owner_key_hash,
         )
         response.status_code = status.HTTP_202_ACCEPTED
     else:
@@ -72,6 +86,7 @@ async def create_compression_job(
             quality=quality,
             max_dimension=max_dimension,
             target_format=target_format,
+            owner_key_hash=owner_key_hash,
         )
         # Commit before sending the 201 response so immediate follow-up GETs never 404
         # (FastAPI executes yield-dependency teardown after returning the response).
@@ -88,9 +103,10 @@ async def create_compression_job(
 async def get_compression_job(
     job_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
+    owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
 ) -> JobResponse:
     """Retrieve detailed status, statistics, and metadata of a compression job."""
-    job = await JobService.get_job(session, job_id)
+    job = await JobService.get_job(session, job_id, owner_key_hash=owner_key_hash)
     if not job:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -107,9 +123,10 @@ async def download_compressed_job(
     job_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)] = None,  # type: ignore[assignment]
     storage: Annotated[StorageService, Depends(get_storage)] = None,  # type: ignore[assignment]
+    owner_key_hash: Annotated[str | None, Depends(require_api_key)] = None,
 ) -> Response:
     """Download the compressed file result for a completed job."""
-    job = await JobService.get_job(session, job_id)
+    job = await JobService.get_job(session, job_id, owner_key_hash=owner_key_hash)
     if not job:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -140,7 +157,7 @@ async def download_compressed_job(
     media_type = media_type or "application/octet-stream"
 
     headers = {
-        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Content-Disposition": build_content_disposition(filename),
         "Content-Length": str(len(content)),
     }
 

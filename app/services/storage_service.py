@@ -1,9 +1,11 @@
 """Local and adapter-ready storage service for original and compressed files."""
 
 import io
+import tempfile
 import time
 import uuid
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from app.core.config import get_settings
@@ -122,6 +124,57 @@ class StorageService:
                 zip_file.writestr(name, data)
 
         return buffer.getvalue()
+
+    @staticmethod
+    def create_zip_file(
+        files: list[tuple[str, bytes]],
+        max_memory_bytes: int = 8 * 1024 * 1024,
+    ) -> tempfile.SpooledTemporaryFile[bytes]:
+        """Write a ZIP archive into a SpooledTemporaryFile to avoid unbounded RAM usage.
+
+        Caller is responsible for closing the returned file object.
+        """
+        spooled: tempfile.SpooledTemporaryFile[bytes] = tempfile.SpooledTemporaryFile(  # noqa: SIM115
+            max_size=max_memory_bytes,
+            mode="w+b",
+        )
+        used_names: set[str] = set()
+
+        try:
+            with zipfile.ZipFile(spooled, mode="w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+                for original_name, data in files:
+                    safe_base = Path(original_name.replace("\\", "/")).name or "file.bin"
+                    name = safe_base
+                    counter = 1
+                    base_stem = Path(safe_base).stem
+                    suffix = Path(safe_base).suffix
+
+                    while name in used_names:
+                        name = f"{base_stem}_{counter}{suffix}"
+                        counter += 1
+
+                    used_names.add(name)
+                    zip_file.writestr(name, data)
+            spooled.seek(0)
+            return spooled
+        except Exception:
+            spooled.close()
+            raise
+
+    @staticmethod
+    def iter_spooled_file(
+        file_obj: tempfile.SpooledTemporaryFile[bytes],
+        chunk_size: int = 1024 * 1024,
+    ) -> Iterator[bytes]:
+        """Stream bytes from a spooled file and always close it afterward."""
+        try:
+            while True:
+                chunk = file_obj.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            file_obj.close()
 
 
 # Default singleton instance
