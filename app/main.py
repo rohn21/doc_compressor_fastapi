@@ -50,6 +50,15 @@ def create_application() -> FastAPI:
         allow_credentials=allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "Content-Disposition",
+            "X-Request-ID",
+            "X-Conversion-Source",
+            "X-Conversion-Target",
+            "X-Conversion-Original-Size",
+            "X-Conversion-Output-Size",
+            "X-Conversion-Filename",
+        ],
     )
 
     # Rate limiting, metrics, request-ID correlation, and security headers
