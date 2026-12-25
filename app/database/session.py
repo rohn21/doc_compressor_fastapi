@@ -18,7 +18,7 @@ settings = get_settings()
 
 # Asynchronous engine and session factory (runtime API & services)
 _async_engine_kwargs: dict[str, object] = {
-    "echo": settings.DEBUG,
+    "echo": settings.DATABASE_ECHO,
     "pool_pre_ping": True,
 }
 if not settings.async_database_uri.startswith("sqlite"):
@@ -39,7 +39,7 @@ async_session_maker: async_sessionmaker[AsyncSession] = async_sessionmaker(
 # Synchronous engine and session factory (Alembic migrations, offline jobs)
 sync_engine = create_engine(
     settings.sync_database_uri,
-    echo=settings.DEBUG,
+    echo=settings.DATABASE_ECHO,
     pool_pre_ping=True,
 )
 

@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, BigInteger, DateTime, Enum, Integer
+from sqlalchemy import JSON, BigInteger, DateTime, Enum, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -17,6 +17,12 @@ class BatchCompressionJob(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """Represents an aggregate batch compression operation tracking multiple files."""
 
     __tablename__ = "batch_compression_jobs"
+
+    owner_key_hash: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
 
     status: Mapped[BatchStatus] = mapped_column(
         Enum(BatchStatus, name="batch_status_enum", native_enum=False),
@@ -58,25 +64,6 @@ class BatchCompressionJob(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         cascade="all, delete-orphan",
         order_by="CompressionJob.created_at",
     )
-
-    def calculate_status(self) -> BatchStatus:
-        """Derive batch status based on total, completed, and failed counts."""
-        if self.total_files == 0:
-            return BatchStatus.PENDING
-
-        processed = self.completed_files + self.failed_files
-
-        if processed < self.total_files:
-            return BatchStatus.PROCESSING if processed > 0 else BatchStatus.PENDING
-
-        # All files processed
-        if self.completed_files == self.total_files:
-            return BatchStatus.COMPLETED
-
-        if self.failed_files == self.total_files:
-            return BatchStatus.FAILED
-
-        return BatchStatus.PARTIAL
 
     @property
     def saved_bytes(self) -> int:

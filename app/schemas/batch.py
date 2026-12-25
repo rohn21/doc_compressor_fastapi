@@ -15,6 +15,7 @@ class BatchCreate(BaseModel):
 
     shared_settings: dict[str, Any] = Field(default_factory=dict)
     total_files: int = Field(ge=0, default=0)
+    owner_key_hash: str | None = None
 
 
 class BatchResponse(BaseModel):

@@ -56,6 +56,7 @@ class BatchService:
     ) -> BatchCompressionJob:
         """Create and persist a new batch compression record."""
         batch = BatchCompressionJob(
+            owner_key_hash=batch_data.owner_key_hash,
             shared_settings=batch_data.shared_settings,
             total_files=batch_data.total_files,
             status=BatchStatus.PENDING,
@@ -69,9 +70,12 @@ class BatchService:
         session: AsyncSession,
         batch_id: uuid.UUID,
         load_jobs: bool = False,
+        owner_key_hash: str | None = None,
     ) -> BatchCompressionJob | None:
-        """Retrieve a batch compression record by UUID, optionally loading related jobs."""
+        """Retrieve a batch record by UUID, optionally loading jobs and scoping by owner."""
         stmt = select(BatchCompressionJob).where(BatchCompressionJob.id == batch_id)
+        if owner_key_hash is not None:
+            stmt = stmt.where(BatchCompressionJob.owner_key_hash == owner_key_hash)
         if load_jobs:
             stmt = stmt.options(selectinload(BatchCompressionJob.jobs))
 

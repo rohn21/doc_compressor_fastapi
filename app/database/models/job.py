@@ -14,7 +14,7 @@ from sqlalchemy import (
     String,
     Text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -32,6 +32,11 @@ class CompressionJob(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     batch_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("batch_compression_jobs.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    owner_key_hash: Mapped[str | None] = mapped_column(
+        String(64),
         nullable=True,
         index=True,
     )
@@ -73,7 +78,7 @@ class CompressionJob(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
 
     job_metadata: Mapped[dict[str, Any]] = mapped_column(
-        JSON,
+        JSON().with_variant(JSONB(), "postgresql"),
         default=dict,
         nullable=False,
     )

@@ -22,6 +22,7 @@ class JobCreate(JobBase):
     """Schema for creating a compression job."""
 
     batch_id: uuid.UUID | None = None
+    owner_key_hash: str | None = None
     original_file_reference: str
     original_size: int = Field(ge=0)
     job_metadata: dict[str, Any] = Field(default_factory=dict)

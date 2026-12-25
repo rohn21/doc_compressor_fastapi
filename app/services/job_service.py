@@ -22,6 +22,7 @@ class JobService:
         """Create and persist a new compression job."""
         job = CompressionJob(
             batch_id=job_data.batch_id,
+            owner_key_hash=job_data.owner_key_hash,
             original_file_reference=job_data.original_file_reference,
             original_filename=job_data.original_filename,
             original_size=job_data.original_size,
@@ -39,9 +40,12 @@ class JobService:
     async def get_job(
         session: AsyncSession,
         job_id: uuid.UUID,
+        owner_key_hash: str | None = None,
     ) -> CompressionJob | None:
-        """Retrieve a compression job by its UUID."""
+        """Retrieve a compression job by its UUID, optionally scoped to owner_key_hash."""
         stmt = select(CompressionJob).where(CompressionJob.id == job_id)
+        if owner_key_hash is not None:
+            stmt = stmt.where(CompressionJob.owner_key_hash == owner_key_hash)
         result = await session.execute(stmt)
         return result.scalar_one_or_none()
 
