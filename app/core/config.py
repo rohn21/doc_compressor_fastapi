@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     CORS_ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:8000"]
     CORS_ALLOW_CREDENTIALS: bool = False
 
+    # Logging & Observability
+    LOG_FORMAT: Literal["text", "json"] = "text"
+    METRICS_ENABLED: bool = True
+
     # Rate Limiting
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_BACKEND: Literal["memory", "redis"] = "memory"

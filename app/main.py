@@ -2,16 +2,20 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 
 from app.api import api_v1_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
+from app.core.metrics import MetricsMiddleware, metrics_response
 from app.core.rate_limit import RateLimitMiddleware
+from app.core.request_context import RequestIDMiddleware
+from app.core.security import require_api_key
 from app.core.security_headers import SecurityHeadersMiddleware
 
 settings = get_settings()
@@ -20,7 +24,7 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Application lifespan context for initialization and teardown."""
-    setup_logging(debug=settings.DEBUG)
+    setup_logging(debug=settings.DEBUG, log_format=settings.LOG_FORMAT)
     yield
 
 
@@ -48,15 +52,28 @@ def create_application() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # Rate limiting and baseline security headers middleware
+    # Rate limiting, metrics, request-ID correlation, and security headers
     app.add_middleware(RateLimitMiddleware)
+    if settings.METRICS_ENABLED:
+        app.add_middleware(MetricsMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
+    # Outermost so X-Request-ID is present on every log line and response (including 429s)
+    app.add_middleware(RequestIDMiddleware)
 
     # Register error handlers
     register_exception_handlers(app)
 
     # Mount API v1 router
     app.include_router(api_v1_router, prefix=settings.API_V1_PREFIX)
+
+    if settings.METRICS_ENABLED:
+
+        @app.get("/metrics", include_in_schema=False)
+        async def prometheus_metrics(
+            _owner: Annotated[str | None, Depends(require_api_key)] = None,
+        ) -> PlainTextResponse:
+            """Expose Prometheus metrics (protected by X-API-Key when AUTH_ENABLED=true)."""
+            return metrics_response()
 
     if not is_prod:
 

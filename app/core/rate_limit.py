@@ -24,6 +24,7 @@ EXEMPT_PATHS: frozenset[str] = frozenset(
         "/docs",
         "/redoc",
         "/openapi.json",
+        "/metrics",
     }
 )
 
