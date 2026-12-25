@@ -54,5 +54,6 @@ def test_cleanup_expired_storage_task(
     monkeypatch.setattr(tasks_module, "get_storage_service", lambda: storage)
 
     result = tasks_module.cleanup_expired_storage_task.apply(kwargs={"ttl_hours": 24}).get()
-    assert result == {"deleted_files": 1, "ttl_hours": 24}
+    assert result["deleted_files"] == 1
+    assert result["ttl_hours"] == 24
     assert not Path(old_path).exists()

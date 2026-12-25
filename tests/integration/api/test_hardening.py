@@ -47,6 +47,7 @@ async def test_rate_limiting_returns_429_and_exempts_health(
     monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
     monkeypatch.setattr(settings, "RATE_LIMIT_REQUESTS", 2)
     monkeypatch.setattr(settings, "RATE_LIMIT_WINDOW_SECONDS", 60)
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_IPS", ["127.0.0.1"])
 
     # Ensure middleware stack is initialized before resetting state
     await api_client.get("/api/v1/health/")
@@ -113,6 +114,7 @@ async def test_redis_rate_limiting_uses_atomic_eval_and_returns_429(
     monkeypatch.setattr(settings, "RATE_LIMIT_KEY_PREFIX", "testrl")
     monkeypatch.setattr(settings, "RATE_LIMIT_REQUESTS", 2)
     monkeypatch.setattr(settings, "RATE_LIMIT_WINDOW_SECONDS", 60)
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_IPS", ["127.0.0.1"])
 
     await api_client.get("/api/v1/health/")
     limiter = _find_rate_limit_middleware()
@@ -163,6 +165,7 @@ async def test_redis_rate_limiting_falls_back_to_memory_when_redis_unavailable(
     monkeypatch.setattr(settings, "RATE_LIMIT_BACKEND", "redis")
     monkeypatch.setattr(settings, "RATE_LIMIT_REQUESTS", 1)
     monkeypatch.setattr(settings, "RATE_LIMIT_WINDOW_SECONDS", 60)
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_IPS", ["127.0.0.1"])
 
     await api_client.get("/api/v1/health/")
     limiter = _find_rate_limit_middleware()
