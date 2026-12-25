@@ -5,14 +5,18 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-document_compressor}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-document_compressor}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-document_compressor}",
+        ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -21,15 +25,42 @@ services:
     image: redis:7-alpine
     container_name: doc_compressor_redis
     restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--requirepass",
+        "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}",
+        "--appendonly",
+        "yes",
+      ]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD}\" redis-cli ping"]
       interval: 5s
       timeout: 5s
       retries: 5
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: doc_compressor_migrate
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      POSTGRES_SERVER: db
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    healthcheck:
+      disable: true
 
   api:
     build:
@@ -42,21 +73,21 @@ services:
         required: false
     environment:
       POSTGRES_SERVER: db
-      REDIS_URL: redis://redis:6379/0
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
       CELERY_ENABLED: ${CELERY_ENABLED:-true}
       RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-redis}
-      LOCAL_STORAGE_DIR: /app/storage
+      LOCAL_STORAGE_DIR: /var/lib/doc_compressor
     ports:
       - "8000:8000"
     volumes:
-      - storage_data:/app/storage
+      - storage_data:/var/lib/doc_compressor
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
-    command: >
-      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
   worker:
     build:
@@ -69,14 +100,15 @@ services:
         required: false
     environment:
       POSTGRES_SERVER: db
-      REDIS_URL: redis://redis:6379/0
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
       CELERY_ENABLED: "true"
-      LOCAL_STORAGE_DIR: /app/storage
+      LOCAL_STORAGE_DIR: /var/lib/doc_compressor
     volumes:
-      - storage_data:/app/storage
+      - storage_data:/var/lib/doc_compressor
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     command: >
@@ -96,14 +128,15 @@ services:
         required: false
     environment:
       POSTGRES_SERVER: db
-      REDIS_URL: redis://redis:6379/0
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
       CELERY_ENABLED: "true"
-      LOCAL_STORAGE_DIR: /app/storage
+      LOCAL_STORAGE_DIR: /var/lib/doc_compressor
     volumes:
-      - storage_data:/app/storage
+      - storage_data:/var/lib/doc_compressor
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     command: >

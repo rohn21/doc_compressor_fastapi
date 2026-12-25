@@ -74,3 +74,10 @@ jobs:
 
       - name: Run pytest test suite
         run: uv run pytest -q
+
+      - name: Security dependency audit
+        run: uvx pip-audit --strict --skip-editable || true
+
+      - name: Static security scan (Bandit)
+        run: uvx bandit -r app -ll -q
+
