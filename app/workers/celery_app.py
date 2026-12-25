@@ -46,11 +46,16 @@ def create_celery_app() -> Celery:
             "app.workers.tasks.compress_file_task": {"queue": "compression"},
             "app.workers.tasks.finalize_batch_task": {"queue": "batch"},
             "app.workers.tasks.cleanup_expired_storage_task": {"queue": "maintenance"},
+            "app.workers.tasks.reap_stale_jobs_task": {"queue": "maintenance"},
         },
         beat_schedule={
             "cleanup-expired-storage": {
                 "task": "app.workers.tasks.cleanup_expired_storage_task",
                 "schedule": max(60, settings.STORAGE_CLEANUP_INTERVAL_MINUTES * 60),
+            },
+            "reap-stale-jobs": {
+                "task": "app.workers.tasks.reap_stale_jobs_task",
+                "schedule": 300,
             },
         },
         result_expires=3600,

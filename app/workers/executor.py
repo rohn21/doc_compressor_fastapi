@@ -146,9 +146,12 @@ def execute_compression_job_sync(
         opts = _build_options_from_job(job)
         engine = get_engine_registry().get_engine_for_data(content)
         result = engine.compress(content, options=opts)
-    except (CompressionError, Exception) as exc:
+    except CompressionError as exc:
         logger.warning("Compression failed for job %s: %s", job_id, exc)
         return mark_job_failed_sync(session, job_id, str(exc))
+    except Exception:
+        logger.exception("Unexpected compression error for job %s", job_id)
+        return mark_job_failed_sync(session, job_id, "Internal compression error.")
 
     # Persist compressed output
     output_filename = build_output_filename(job.original_filename, result.format)

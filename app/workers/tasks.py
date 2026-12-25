@@ -2,11 +2,14 @@
 
 import logging
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from celery import Task, chord
+from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.database.models import CompressionJob, JobStatus
 from app.database.session import sync_session_maker
 from app.services.storage_service import get_storage_service
 from app.workers.celery_app import celery_app
@@ -91,18 +94,80 @@ def finalize_batch_task(results: list[dict[str, Any]], batch_id: str) -> dict[st
     acks_late=True,
 )
 def cleanup_expired_storage_task(ttl_hours: int | None = None) -> dict[str, int]:
-    """Delete expired raw and compressed files based on configured TTL."""
+    """Delete expired raw/compressed files and mark referencing DB jobs EXPIRED."""
     settings = get_settings()
     effective_ttl_hours = settings.STORAGE_TTL_HOURS if ttl_hours is None else ttl_hours
     ttl_seconds = max(0, effective_ttl_hours * 3600)
     storage = get_storage_service()
     deleted_count = storage.cleanup_expired_files(ttl_seconds=ttl_seconds)
+
+    expired_jobs = 0
+    if ttl_seconds > 0:
+        cutoff = datetime.now(UTC) - timedelta(seconds=ttl_seconds)
+        try:
+            with sync_session_maker() as session:
+                stmt = select(CompressionJob).where(
+                    CompressionJob.status.in_([JobStatus.COMPLETED, JobStatus.FAILED]),
+                    CompressionJob.finished_at.is_not(None),
+                    CompressionJob.finished_at < cutoff,
+                )
+                for job in session.execute(stmt).scalars().all():
+                    job.status = JobStatus.EXPIRED
+                    job.output_file_reference = None
+                    expired_jobs += 1
+                if expired_jobs:
+                    session.commit()
+        except Exception as exc:
+            logger.warning("Could not mark expired DB jobs during storage cleanup: %s", exc)
+
     logger.info(
-        "Storage cleanup completed: removed %d expired file(s) (ttl_hours=%d)",
+        "Storage cleanup completed: removed %d expired file(s), expired %d job(s) (ttl_hours=%d)",
         deleted_count,
+        expired_jobs,
         effective_ttl_hours,
     )
-    return {"deleted_files": deleted_count, "ttl_hours": effective_ttl_hours}
+    return {
+        "deleted_files": deleted_count,
+        "expired_jobs": expired_jobs,
+        "ttl_hours": effective_ttl_hours,
+    }
+
+
+@celery_app.task(
+    name="app.workers.tasks.reap_stale_jobs_task",
+    acks_late=True,
+)
+def reap_stale_jobs_task(max_age_seconds: int | None = None) -> dict[str, int]:
+    """Mark jobs stuck in PROCESSING past the task time limit as FAILED."""
+    settings = get_settings()
+    timeout_sec = (
+        max_age_seconds if max_age_seconds is not None else settings.CELERY_TASK_TIME_LIMIT + 60
+    )
+    cutoff = datetime.now(UTC) - timedelta(seconds=max(60, timeout_sec))
+    reaped = 0
+    affected_batches: set[uuid.UUID] = set()
+
+    with sync_session_maker() as session:
+        stmt = select(CompressionJob).where(
+            CompressionJob.status == JobStatus.PROCESSING,
+            CompressionJob.updated_at < cutoff,
+        )
+        for job in session.execute(stmt).scalars().all():
+            job.status = JobStatus.FAILED
+            job.error_message = "Job timed out while processing."
+            job.finished_at = datetime.now(UTC)
+            reaped += 1
+            if job.batch_id is not None:
+                affected_batches.add(job.batch_id)
+
+        for batch_id in affected_batches:
+            recalculate_batch_sync(session, batch_id)
+
+        if reaped:
+            session.commit()
+
+    logger.info("Stale-job reaper finished: marked %d job(s) FAILED", reaped)
+    return {"reaped_jobs": reaped}
 
 
 def dispatch_single_job(job_id: uuid.UUID) -> str:
