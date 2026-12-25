@@ -17,12 +17,17 @@ from app.database.base import Base
 settings = get_settings()
 
 # Asynchronous engine and session factory (runtime API & services)
+_async_engine_kwargs: dict[str, object] = {
+    "echo": settings.DEBUG,
+    "pool_pre_ping": True,
+}
+if not settings.async_database_uri.startswith("sqlite"):
+    _async_engine_kwargs["pool_size"] = settings.DATABASE_POOL_SIZE
+    _async_engine_kwargs["max_overflow"] = settings.DATABASE_MAX_OVERFLOW
+
 async_engine: AsyncEngine = create_async_engine(
     settings.async_database_uri,
-    echo=settings.DEBUG,
-    pool_size=settings.DATABASE_POOL_SIZE,
-    max_overflow=settings.DATABASE_MAX_OVERFLOW,
-    pool_pre_ping=True,
+    **_async_engine_kwargs,
 )
 
 async_session_maker: async_sessionmaker[AsyncSession] = async_sessionmaker(

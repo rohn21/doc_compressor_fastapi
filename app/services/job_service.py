@@ -63,6 +63,20 @@ class JobService:
         return job
 
     @staticmethod
+    async def mark_processing(
+        session: AsyncSession,
+        job_id: uuid.UUID,
+    ) -> CompressionJob | None:
+        """Mark a job as currently PROCESSING."""
+        job = await JobService.get_job(session, job_id)
+        if not job:
+            return None
+
+        job.status = JobStatus.PROCESSING
+        await session.flush()
+        return job
+
+    @staticmethod
     async def mark_completed(
         session: AsyncSession,
         job_id: uuid.UUID,

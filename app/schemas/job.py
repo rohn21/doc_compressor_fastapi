@@ -23,7 +23,7 @@ class JobCreate(JobBase):
 
     batch_id: uuid.UUID | None = None
     original_file_reference: str
-    original_size: int = Field(gt=0)
+    original_size: int = Field(ge=0)
     job_metadata: dict[str, Any] = Field(default_factory=dict)
 
 

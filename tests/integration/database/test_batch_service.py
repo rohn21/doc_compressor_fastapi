@@ -38,10 +38,14 @@ async def test_batch_all_completed_calculation(db_session: AsyncSession) -> None
         ),
     )
 
-    # Initial recalculation: both pending
+    # Initial recalculation: both pending — 0% saved, not 100%
     recalc = await BatchService.recalculate_batch(db_session, batch.id)
     assert recalc is not None
     assert recalc.status == BatchStatus.PENDING
+    assert recalc.aggregate_original_size == 0
+    assert recalc.aggregate_compressed_size == 0
+    assert recalc.saved_bytes == 0
+    assert recalc.saved_percentage == 0.0
 
     # Mark job1 completed
     await JobService.mark_completed(
@@ -122,6 +126,10 @@ async def test_batch_partial_failure_calculation(db_session: AsyncSession) -> No
     assert recalc.status == BatchStatus.PARTIAL
     assert recalc.completed_files == 1
     assert recalc.failed_files == 1
+    assert recalc.aggregate_original_size == 50_000
+    assert recalc.aggregate_compressed_size == 25_000
+    assert recalc.saved_bytes == 25_000
+    assert recalc.saved_percentage == 50.0
     assert recalc.finished_at is not None
 
 
@@ -154,4 +162,8 @@ async def test_batch_all_failed_calculation(db_session: AsyncSession) -> None:
     assert recalc.status == BatchStatus.FAILED
     assert recalc.completed_files == 0
     assert recalc.failed_files == 1
+    assert recalc.aggregate_original_size == 0
+    assert recalc.aggregate_compressed_size == 0
+    assert recalc.saved_bytes == 0
+    assert recalc.saved_percentage == 0.0
     assert recalc.finished_at is not None

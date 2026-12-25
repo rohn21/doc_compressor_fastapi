@@ -17,6 +17,24 @@ from app.engines.exceptions import (
 )
 
 
+class FileTooLargeError(Exception):
+    """Raised when an uploaded file exceeds the configured size limit."""
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.details = details or {}
+
+
+class TaskDispatchError(Exception):
+    """Raised when a job or batch cannot be enqueued onto the background worker broker."""
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.details = details or {}
+
+
 def create_error_response(
     status_code: int,
     error_type: str,
@@ -63,7 +81,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(OutputValidationError)
     async def validation_handler(request: Request, exc: CompressionError) -> JSONResponse:
         return create_error_response(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             error_type=exc.__class__.__name__,
             detail=str(exc),
             details=exc.details,
@@ -75,10 +93,45 @@ def register_exception_handlers(app: FastAPI) -> None:
         exc: DecompressionBombError,
     ) -> JSONResponse:
         return create_error_response(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             error_type="DecompressionBombError",
             detail=str(exc),
             details=exc.details,
+        )
+
+    @app.exception_handler(FileTooLargeError)
+    async def file_too_large_handler(
+        request: Request,
+        exc: FileTooLargeError,
+    ) -> JSONResponse:
+        return create_error_response(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            error_type="FileTooLargeError",
+            detail=str(exc),
+            details=exc.details,
+        )
+
+    @app.exception_handler(TaskDispatchError)
+    async def task_dispatch_handler(
+        request: Request,
+        exc: TaskDispatchError,
+    ) -> JSONResponse:
+        return create_error_response(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            error_type="TaskDispatchError",
+            detail=str(exc),
+            details=exc.details,
+        )
+
+    @app.exception_handler(ValueError)
+    async def value_error_handler(
+        request: Request,
+        exc: ValueError,
+    ) -> JSONResponse:
+        return create_error_response(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            error_type="ValidationError",
+            detail=str(exc),
         )
 
     @app.exception_handler(HTTPException)
