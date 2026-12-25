@@ -60,6 +60,10 @@ def handle_transparency(
             return img
         if img.mode == "P" and "transparency" in img.info:
             return img.convert("RGBA")
+        if img.mode == "CMYK":
+            return img.convert("RGB")
+        if target_format == ImageFormat.WEBP and img.mode not in ("RGB", "RGBA"):
+            return img.convert("RGB")
         return img
 
     # Target format does NOT support transparency (e.g. JPEG)

@@ -103,11 +103,20 @@ class ImageCompressionEngine(BaseCompressionEngine):
             raise CorruptImageError(f"Could not open or decode image: {exc}") from exc
 
         try:
-            # Check total pixels
+            # Check total pixels before decoding full pixel buffer
             if pil_img.width * pil_img.height > MAX_SAFE_PIXELS:
                 raise DecompressionBombError(
                     f"Image resolution {pil_img.width}x{pil_img.height} exceeds safe limit"
                 )
+
+            try:
+                pil_img.load()
+            except Image.DecompressionBombError as exc:
+                raise DecompressionBombError(
+                    f"Image exceeds safe pixel limit ({MAX_SAFE_PIXELS}): {exc}"
+                ) from exc
+            except Exception as exc:
+                raise CorruptImageError(f"Could not decode image pixel data: {exc}") from exc
 
             # 3. EXIF orientation correction
             oriented_img, was_reoriented = auto_orient_image(pil_img)

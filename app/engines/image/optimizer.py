@@ -35,13 +35,17 @@ class ImageOptimizer:
         )
 
         # Allow explicit overrides from options if provided
-        max_dim = options.max_dimension or preset_cfg.max_dimension
+        max_dim = (
+            options.max_dimension if options.max_dimension is not None else preset_cfg.max_dimension
+        )
         resized_img = resize_image(img, max_dim, allow_upscaling=options.allow_upscaling)
 
         if format_type == ImageFormat.JPEG:
-            quality = options.quality or preset_cfg.starting_quality
+            quality = (
+                options.quality if options.quality is not None else preset_cfg.starting_quality
+            )
         elif format_type == ImageFormat.WEBP:
-            quality = options.quality or preset_cfg.webp_quality
+            quality = options.quality if options.quality is not None else preset_cfg.webp_quality
         else:
             quality = 90  # Default quality for formats that ignore quality like PNG
 
@@ -86,7 +90,9 @@ class ImageOptimizer:
             options.preset,
             PRESET_CONFIGS[CompressionPreset.BALANCED],
         )
-        current_max_dim = options.max_dimension or preset_cfg.max_dimension
+        current_max_dim = (
+            options.max_dimension if options.max_dimension is not None else preset_cfg.max_dimension
+        )
 
         # Downscale if initial image exceeds max dimension
         working_img = resize_image(img, current_max_dim, allow_upscaling=options.allow_upscaling)
